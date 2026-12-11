@@ -31,7 +31,9 @@ and what is still open, and remove anything no longer true. Keep it short.
   and tool. `ListPending` dials each socket in turn (2 s connect, 10 s
   exchange), so an unresponsive proxy slows `/pending`; the dial runs outside
   `hmu`, one refresh at a time, and `/pulse` answers with the last listing
-  without waiting. Before the first listing it sets `pendingError`. The live
+  without waiting. A `/pending` waiter whose request context is cancelled
+  returns `ctx.Err()` without stopping the shared refresh. Before the first
+  listing it sets `pendingError`. The live
   region is the always-present `#needs-you-status` node, empty at zero.
   `nockguard approvals prune` clears dead sockets.
 
