@@ -1,6 +1,6 @@
 # Road to 1.0
 
-Updated 2026-11-20. Current source version: `v0.12.2`.
+Updated 2026-12-11. Current source version: `v0.12.3`.
 
 ## Now
 
