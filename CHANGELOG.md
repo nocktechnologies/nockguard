@@ -4,6 +4,12 @@ All notable changes to NockGuard are documented here.
 
 ## [Unreleased]
 
+## [0.12.3] - 2026-12-11
+
+v0.12.3 adds a worked Cursor example for the GitHub MCP server and a Live
+Wall "Needs you" line for calls held for approval, and raises the required Go
+toolchain to 1.27.5 for standard-library security fixes.
+
 ### Added
 
 - `examples/github-mcp-cursor/`: a worked Cursor setup for the GitHub MCP
@@ -26,6 +32,12 @@ All notable changes to NockGuard are documented here.
   socket once between them; `/pulse` answers with the last listing at once
   while a refresh dials. The announcement comes from a status node present
   from page load, so the first held call is read out.
+
+### Security
+
+- Require Go 1.27.5 for GO-2026-7052 (`net/http/httputil`), GO-2026-7051 and
+  GO-2026-7049 (`net/http`), and GO-2026-7038 (`encoding/json`) in the Go
+  standard library. CI and release builds take this toolchain from `go.mod`.
 
 ## [0.12.2] - 2026-11-20
 
