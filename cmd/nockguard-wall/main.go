@@ -560,7 +560,7 @@ func (b *broker) handlePulse(w http.ResponseWriter, r *http.Request) {
 	since := parseTimeFilter(q.Get("since"))
 	until := parseTimeFilter(q.Get("until"))
 	p := computePulse(b.windowEvents(), q.Get("q"), q.Get("decision"), q.Get("severity"), since, until)
-	if held, err := b.heldCalls(false); err != nil {
+	if held, err := b.heldCalls(r.Context(), false); err != nil {
 		p.PendingError = err.Error()
 	} else {
 		p.Pending = len(held)
@@ -581,8 +581,9 @@ type heldCall struct {
 // every /pulse and /pending caller for heldTTL. Past the TTL a caller starts
 // the one refresh unless it is already running. Without wait (/pulse) it
 // returns the last result at once and never blocks on a dial; with wait
-// (/pending) it takes the running refresh's result.
-func (b *broker) heldCalls(wait bool) ([]heldCall, error) {
+// (/pending) it takes the running refresh's result, or returns ctx's error
+// once the request is cancelled; the refresh runs on for the other callers.
+func (b *broker) heldCalls(ctx context.Context, wait bool) ([]heldCall, error) {
 	b.hmu.Lock()
 	if time.Since(b.heldAt) < b.heldTTL {
 		held, err := b.held, b.heldErr
@@ -597,7 +598,11 @@ func (b *broker) heldCalls(wait bool) ([]heldCall, error) {
 	}
 	b.hmu.Unlock()
 	if wait {
-		<-busy
+		select {
+		case <-busy:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	b.hmu.Lock()
 	defer b.hmu.Unlock()
@@ -662,7 +667,7 @@ func (b *broker) useLocalApprovals() {
 // or 503 when the approvals directory cannot be read.
 func (b *broker) handlePending(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	held, err := b.heldCalls(true)
+	held, err := b.heldCalls(r.Context(), true)
 	if err != nil {
 		http.Error(w, "approvals: "+err.Error(), http.StatusServiceUnavailable)
 		return

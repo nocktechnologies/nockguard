@@ -30,8 +30,10 @@ toolchain to 1.27.5 for standard-library security fixes.
   unknown. `/pulse` and `/pending` share one approvals listing for 2 seconds,
   so open pages, scripts and monitors polling together dial each approval
   socket once between them; `/pulse` answers with the last listing at once
-  while a refresh dials. The announcement comes from a status node present
-  from page load, so the first held call is read out.
+  while a refresh dials, and a `/pending` request whose client disconnects
+  returns at once while the refresh carries on for the other callers. The
+  announcement comes from a status node present from page load, so the
+  first held call is read out.
 
 ### Security
 
