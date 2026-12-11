@@ -2279,12 +2279,12 @@ func waitHeldIdle(b *broker) {
 	}
 }
 
-// TestPulseNeverWaitsOnApprovalsDial: while a listing is stuck dialing a
-// socket that accepts but never answers, /pulse returns at once with the last
-// result and starts no second dial; the /pending caller that started the
-// listing is the one that waits.
-func TestPulseNeverWaitsOnApprovalsDial(t *testing.T) {
-	tmp, dir := shortApprovalsDir(t)
+// stalledApprovalsSocket makes an approvals directory holding one socket
+// that accepts and never answers, so a listing's dial stalls; each accepted
+// connection arrives on the returned channel, held open.
+func stalledApprovalsSocket(t *testing.T) (tmp, dir string, accepted chan net.Conn) {
+	t.Helper()
+	tmp, dir = shortApprovalsDir(t)
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -2293,35 +2293,49 @@ func TestPulseNeverWaitsOnApprovalsDial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
+	t.Cleanup(func() { ln.Close() })
 	if err := os.Chmod(sock, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	accepted := make(chan net.Conn, 4)
+	accepted = make(chan net.Conn, 4)
 	go func() {
 		for {
 			c, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			accepted <- c // held open, never answered: the dial stalls
+			accepted <- c
 		}
 	}()
+	return tmp, dir, accepted
+}
+
+// servePendingAsync serves /pending under ctx off the test goroutine and
+// reports the status on the returned channel instead of calling t.Fatal.
+func servePendingAsync(ctx context.Context, b *broker) <-chan int {
+	done := make(chan int, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodGet, "/pending", nil).WithContext(ctx)
+		req.Host = "127.0.0.1:8787"
+		rec := httptest.NewRecorder()
+		wallHandler(b, "8787", "").ServeHTTP(rec, req)
+		done <- rec.Code
+	}()
+	return done
+}
+
+// TestPulseNeverWaitsOnApprovalsDial: while a listing is stuck dialing a
+// socket that accepts but never answers, /pulse returns at once with the last
+// result and starts no second dial; the /pending caller that started the
+// listing is the one that waits.
+func TestPulseNeverWaitsOnApprovalsDial(t *testing.T) {
+	tmp, dir, accepted := stalledApprovalsSocket(t)
 
 	b := newBroker()
 	b.auditPath = filepath.Join(tmp, "audit.jsonl")
 	b.approvalsDir = dir
 	b.heldTTL = 0 // every call is past the TTL, so /pulse would dial if it could
-	// The /pending call runs off the test goroutine, so it reports its status
-	// on a channel instead of calling t.Fatal.
-	pendingDone := make(chan int, 1)
-	go func() {
-		req := httptest.NewRequest(http.MethodGet, "/pending", nil)
-		req.Host = "127.0.0.1:8787"
-		rec := httptest.NewRecorder()
-		wallHandler(b, "8787", "").ServeHTTP(rec, req)
-		pendingDone <- rec.Code
-	}()
+	pendingDone := servePendingAsync(context.Background(), b)
 	var stalled net.Conn
 	select {
 	case stalled = <-accepted:
@@ -2360,6 +2374,60 @@ func TestPulseNeverWaitsOnApprovalsDial(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("/pending never returned after the dial was released")
+	}
+	waitHeldIdle(b)
+}
+
+// TestPendingReturnsOnClientDisconnect: while a listing is stuck dialing, a
+// /pending request whose client has gone returns at once; the refresh keeps
+// running and a second /pending waiter still gets its result.
+func TestPendingReturnsOnClientDisconnect(t *testing.T) {
+	tmp, dir, accepted := stalledApprovalsSocket(t)
+
+	b := newBroker()
+	b.auditPath = filepath.Join(tmp, "audit.jsonl")
+	b.approvalsDir = dir
+	b.heldTTL = time.Minute
+	ctx, cancel := context.WithCancel(context.Background())
+	gone := servePendingAsync(ctx, b)
+	var stalled net.Conn
+	select {
+	case stalled = <-accepted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("/pending never dialed the approvals socket")
+	}
+	stays := servePendingAsync(context.Background(), b)
+	// Negative control: before the cancel, the first request is waiting.
+	select {
+	case <-gone:
+		t.Fatal("/pending returned before its client went; the test proves nothing")
+	case <-time.After(100 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case <-gone:
+	case <-time.After(time.Second):
+		t.Fatal("cancelled /pending waited on the stalled refresh")
+	}
+	select {
+	case <-stays:
+		t.Fatal("the other /pending returned before the dial was released")
+	default:
+	}
+	stalled.Close()
+	select {
+	case code := <-stays:
+		if code != http.StatusOK {
+			t.Fatalf("other /pending after the dial was released = %d, want 200", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("other /pending never got the shared refresh's result")
+	}
+	select {
+	case c := <-accepted:
+		c.Close()
+		t.Fatal("the cancelled /pending left a second dial behind")
+	default:
 	}
 	waitHeldIdle(b)
 }
