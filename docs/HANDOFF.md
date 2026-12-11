@@ -5,6 +5,10 @@ and what is still open, and remove anything no longer true. Keep it short.
 
 ## What changed
 
+- 2026-12-11: Release metadata now names v0.12.3. The changelog groups the
+  Cursor GitHub MCP example and the Live Wall "Needs you" line in this
+  release; the CLI version and roadmap agree.
+
 - 2026-11-25: The Live Wall shows a read-only "Needs you" line for calls held
   for approval, from `GET /pending` (agent, tool, wait time) polled every 5 s;
   `/pulse` `pending` is the same count. The Wall calls
@@ -116,7 +120,7 @@ and what is still open, and remove anything no longer true. Keep it short.
 
 ## Still open
 
-- v0.12.2 release packaging and publication are pending.
+- v0.12.3 release packaging and publication are pending.
 - PROOF text filter: a query found only in a reason shows rows on the Wall
   and in CSV/JSON but not in PROOF. Matching the reason there needs a new
   export schema version so older verifiers fail closed on it.

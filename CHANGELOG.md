@@ -4,6 +4,11 @@ All notable changes to NockGuard are documented here.
 
 ## [Unreleased]
 
+## [0.12.3] - 2026-12-11
+
+v0.12.3 adds a worked Cursor example for the GitHub MCP server and a Live
+Wall "Needs you" line for calls held for approval.
+
 ### Added
 
 - `examples/github-mcp-cursor/`: a worked Cursor setup for the GitHub MCP
