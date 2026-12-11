@@ -5,6 +5,10 @@ and what is still open, and remove anything no longer true. Keep it short.
 
 ## What changed
 
+- 2026-12-11: `go.mod` now requires Go 1.27.5 for GO-2026-7052, GO-2026-7051,
+  GO-2026-7049 and GO-2026-7038 in the standard library. CI and release
+  builds derive their Go version from `go.mod`; `govulncheck ./...` is clean.
+
 - 2026-12-11: Release metadata now names v0.12.3. The changelog groups the
   Cursor GitHub MCP example and the Live Wall "Needs you" line in this
   release; the CLI version and roadmap agree.
