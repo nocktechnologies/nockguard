@@ -183,7 +183,7 @@ func TestTryStopsAndCleansUp(t *testing.T) {
 		t.Fatalf("build: %v\n%s", err, output)
 	}
 	wrapper := filepath.Join(t.TempDir(), "slow-stub")
-	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nif [ \"$1\" = try-stub ]; then printf '%s\\n' \"$$\" > \"$TRY_STUB_PID_FILE\"; exec sleep 60; fi\nexec \"$TRY_REAL_BIN\" \"$@\"\n"), 0o700); err != nil {
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nif [ \"$1\" = try-stub ]; then printf '%s\\n' \"$$\" > \"$TRY_STUB_PID_FILE.tmp\"; mv \"$TRY_STUB_PID_FILE.tmp\" \"$TRY_STUB_PID_FILE\"; exec sleep 60; fi\nexec \"$TRY_REAL_BIN\" \"$@\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -197,7 +197,10 @@ func TestTryStopsAndCleansUp(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			parent := t.TempDir()
 			pidFile := filepath.Join(t.TempDir(), "slow-stub.pid")
-			cmd := exec.Command(os.Args[0], "-test.run=^TestTryProcessHelper$")
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestTryProcessHelper$")
+			cmd.WaitDelay = 2 * time.Second
 			cmd.Env = append(os.Environ(), "NOCKGUARD_HELP_TEST_ARGS=1", "TRY_TEST_HELPER=1", "TRY_TEST_EXEC="+wrapper, "TRY_REAL_BIN="+bin, "TRY_TEST_TIMEOUT=3s", "TRY_STUB_PID_FILE="+pidFile, "TMPDIR="+parent)
 			var output bytes.Buffer
 			cmd.Stderr = &output

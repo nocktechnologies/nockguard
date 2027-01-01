@@ -140,6 +140,7 @@ func runCLI(args []string) int {
 		return runTry()
 	}
 	if args[0] == "try-stub" {
+		// The sample server for nockguard try serves only the folder it starts in.
 		return runTryStub(args[1:])
 	}
 

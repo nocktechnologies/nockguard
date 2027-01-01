@@ -91,19 +91,14 @@ func tryDemo(exe string, timeout time.Duration) (read, denied, proof string, err
 	defer stop()
 	ctx, cancel := context.WithTimeout(signalCtx, timeout)
 	defer cancel()
-	home, err := os.MkdirTemp("", "nockguard-try-")
+	parent, err := filepath.Abs(os.TempDir())
+	if err != nil {
+		return "", "", "", fmt.Errorf("resolving the temporary folder parent: %w", err)
+	}
+	home, err := os.MkdirTemp(parent, "nockguard-try-")
 	if err != nil {
 		return "", "", "", fmt.Errorf("creating the temporary folder: %w", err)
 	}
-	absoluteHome, absErr := filepath.Abs(home)
-	if absErr != nil {
-		cause := fmt.Errorf("resolving the temporary folder: %w", absErr)
-		if cleanErr := os.RemoveAll(home); cleanErr != nil {
-			return "", "", "", &tryCleanupError{home, cause, cleanErr}
-		}
-		return "", "", "", cause
-	}
-	home = absoluteHome
 	defer func() {
 		if cleanErr := os.RemoveAll(home); cleanErr != nil {
 			err = &tryCleanupError{home, err, cleanErr}
