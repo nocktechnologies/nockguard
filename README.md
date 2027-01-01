@@ -19,6 +19,25 @@ MCP server (filesystem, GitHub, your own)
 First [install NockGuard](#install), then run:
 
 ```bash
+nockguard try
+```
+
+You will see:
+
+```text
+read_file: allowed — NockGuard read succeeded
+write_file: denied — nockguard: tool "write_file" denied by policy
+VERDICT: PROTECTED
+Next: Set up your MCP client using the README's Connect your MCP client section.
+```
+
+This runs a local sample through the real proxy and verifies its signed trail. It removes its private sample folder afterward and leaves your NockGuard setup alone.
+
+### Connect your MCP client
+
+To route your own filesystem MCP server through NockGuard, run:
+
+```bash
 QS=$(mktemp -d)                                  # private fixture directory (not a predictable /tmp path)
 cd "$QS"
 printf 'NockGuard read succeeded\n' > hello.txt

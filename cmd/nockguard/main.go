@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/nocktechnologies/nockguard/internal/approval"
 	"github.com/nocktechnologies/nockguard/internal/audit"
@@ -27,7 +28,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// buildApprover wires the Phase 5 approval gate. For now: a deterministic test
+// buildApprover wires the approval gate. For now: a deterministic test
 // seam (NOCKGUARD_APPROVAL_TEST=approve|deny) used by e2e tests, otherwise no
 // approver (nil). With nil, BOTH native `ask` rules and legacy
 // `require_approval` rules fail CLOSED — a covered call is denied, never
@@ -45,11 +46,11 @@ func buildApprover(logger *log.Logger) approval.Approver {
 		if err == nil {
 			var a *approval.LocalApprover
 			if a, err = approval.NewLocalApprover(dir, timeout); err == nil {
-				logger.Printf("Phase 5 approval gate ON — local socket in %s (decide with `nockguard approvals`), %s timeout, fail-safe deny", dir, timeout)
+				logger.Printf("Approval gate ON — local socket in %s (decide with `nockguard approvals`), %s timeout, fail-safe deny", dir, timeout)
 				return a
 			}
 		}
-		logger.Printf("Phase 5 approval gate: local approver REFUSED to start (%v); ALL gated calls fail CLOSED", err)
+		logger.Printf("Approval gate: local approver REFUSED to start (%v); ALL gated calls fail CLOSED", err)
 		return nil
 	}
 	// Real approver: a DEDICATED Telegram bot (never the fleet's main bot). The
@@ -62,13 +63,13 @@ func buildApprover(logger *log.Logger) approval.Approver {
 	if token != "" && chatID != "" {
 		a, err := approval.NewTelegramApprover(token, chatID, os.Getenv(approval.EnvApproverIDs), timeout)
 		if err != nil {
-			logger.Printf("Phase 5 approval gate: Telegram approver REFUSED to start (%v); ALL gated calls fail CLOSED", err)
+			logger.Printf("Approval gate: Telegram approver REFUSED to start (%v); ALL gated calls fail CLOSED", err)
 			return nil
 		}
-		logger.Printf("Phase 5 approval gate ON — Telegram (dedicated bot), %s timeout, fail-safe deny", timeout)
+		logger.Printf("Approval gate ON — Telegram (dedicated bot), %s timeout, fail-safe deny", timeout)
 		return a
 	}
-	logger.Printf("Phase 5 approval gate: no approver configured (set NOCKGUARD_APPROVAL_BOT_TOKEN + NOCKGUARD_APPROVAL_CHAT_ID + NOCKGUARD_APPROVER_IDS); ALL gated calls fail CLOSED — both `ask` rules and legacy `require_approval` rules will be DENIED until an approver is wired")
+	logger.Print("Calls that need approval are refused until you set an approver. Set NOCKGUARD_APPROVER=local or see the approval section in the README.")
 	return nil
 }
 
@@ -131,6 +132,16 @@ func runCLI(args []string) int {
 	// which proves audit-TRAIL integrity; the two answer different questions.
 	if args[0] == "selftest" {
 		return runSelftest(args[1:])
+	}
+	if args[0] == "try" {
+		if len(args) != 1 {
+			fmt.Fprintln(os.Stderr, "usage: nockguard try")
+			return 1
+		}
+		return runTry()
+	}
+	if args[0] == "try-stub" {
+		return runTryStub(args[1:])
 	}
 
 	if args[0] == "keygen" {
@@ -321,7 +332,11 @@ func runCLI(args []string) int {
 	defer forwarder.Stop()
 
 	logger := log.New(os.Stderr, "[nockguard] ", log.LstdFlags)
-	upstream := parseCommand(upstreamCmd)
+	upstream, err := parseCommand(upstreamCmd)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: invalid --upstream command: %v\n", err)
+		return 1
+	}
 
 	approver := buildApprover(logger)
 	defer closeApprover(approver)
@@ -698,8 +713,49 @@ func runMCPListen(args []string) int {
 	return 0
 }
 
-func parseCommand(cmd string) []string {
-	return strings.Fields(cmd)
+func parseCommand(cmd string) ([]string, error) {
+	var args []string
+	var word strings.Builder
+	var quote rune
+	escaped, started := false, false
+	for _, r := range cmd {
+		switch {
+		case escaped:
+			word.WriteRune(r)
+			escaped = false
+		case r == '\\' && quote != '\'':
+			escaped = true
+			started = true
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				word.WriteRune(r)
+			}
+		case r == '\'' || r == '"':
+			quote = r
+			started = true
+		case unicode.IsSpace(r):
+			if started {
+				args = append(args, word.String())
+				word.Reset()
+				started = false
+			}
+		default:
+			word.WriteRune(r)
+			started = true
+		}
+	}
+	if escaped || quote != 0 {
+		return nil, fmt.Errorf("unclosed quote or escape")
+	}
+	if started {
+		args = append(args, word.String())
+	}
+	if len(args) == 0 || args[0] == "" {
+		return nil, fmt.Errorf("empty command")
+	}
+	return args, nil
 }
 
 // runAudit handles `nockguard audit verify`. Supports two modes:
@@ -1615,6 +1671,7 @@ Usage:
   nockguard verify --session <id> --lock-db <path> --guard-trail <path> (--pub-env <ENV> | --lock-pub-env <ENV> --guard-pub-env <ENV>) [--json]
   nockguard verify --export <wall.proof.json> (--agent <name> | --ed25519-pub-env <ENV>)
   nockguard selftest [--policy <path>] [--json]
+  nockguard try
   nockguard status --agent <name> [--audit <path>]  (alias: doctor)
   nockguard policy propose --agent <name> [--audit <path>] [--audit-dir <dir>]
   nockguard policy shadow-report --agent <name> [--audit <path>] [--audit-dir <dir>]
