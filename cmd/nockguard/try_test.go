@@ -2,11 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -102,6 +106,38 @@ func TestTryStubCanWriteWithoutProxy(t *testing.T) {
 	}
 }
 
+func TestTryRelativeTMPDIR(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "nockguard")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, output)
+	}
+	workDir := t.TempDir()
+	tempParent := filepath.Join(workDir, "temp with space")
+	if err := os.Mkdir(tempParent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, "try")
+	cmd.Dir = workDir
+	cmd.Env = append(tryEnvironment(t.TempDir()), "TMPDIR=./temp with space")
+	output, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(output), "VERDICT: PROTECTED") {
+		t.Fatalf("try with relative TMPDIR: %v\n%s", err, output)
+	}
+	entries, err := os.ReadDir(tempParent)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("sample folder remains: %v, %v", entries, err)
+	}
+}
+
+func TestTryCleanupErrorMessage(t *testing.T) {
+	err := &tryCleanupError{"/tmp/sample folder", context.Canceled, errors.New("permission denied")}
+	want := "The sample folder /tmp/sample folder could not be removed: permission denied. It holds a throwaway signing key, delete it by hand."
+	if got := err.Error(); got != want {
+		t.Fatalf("cleanup message = %q, want %q", got, want)
+	}
+}
+
 func TestTryStubRefusesLinkOutsideFolder(t *testing.T) {
 	dir := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "outside.txt")
@@ -147,45 +183,50 @@ func TestTryStopsAndCleansUp(t *testing.T) {
 		t.Fatalf("build: %v\n%s", err, output)
 	}
 	wrapper := filepath.Join(t.TempDir(), "slow-stub")
-	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nif [ \"$1\" = try-stub ]; then exec sleep 60; fi\nexec \"$TRY_REAL_BIN\" \"$@\"\n"), 0o700); err != nil {
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nif [ \"$1\" = try-stub ]; then printf '%s\\n' \"$$\" > \"$TRY_STUB_PID_FILE\"; exec sleep 60; fi\nexec \"$TRY_REAL_BIN\" \"$@\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name      string
-		interrupt bool
+		name   string
+		signal os.Signal
 	}{
-		{"interrupt", true},
-		{"deadline", false},
+		{"interrupt", os.Interrupt},
+		{"sigterm", syscall.SIGTERM},
+		{"deadline", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parent := t.TempDir()
+			pidFile := filepath.Join(t.TempDir(), "slow-stub.pid")
 			cmd := exec.Command(os.Args[0], "-test.run=^TestTryProcessHelper$")
-			cmd.Env = append(os.Environ(), "NOCKGUARD_HELP_TEST_ARGS=1", "TRY_TEST_HELPER=1", "TRY_TEST_EXEC="+wrapper, "TRY_REAL_BIN="+bin, "TRY_TEST_TIMEOUT=3s", "TMPDIR="+parent)
+			cmd.Env = append(os.Environ(), "NOCKGUARD_HELP_TEST_ARGS=1", "TRY_TEST_HELPER=1", "TRY_TEST_EXEC="+wrapper, "TRY_REAL_BIN="+bin, "TRY_TEST_TIMEOUT=3s", "TRY_STUB_PID_FILE="+pidFile, "TMPDIR="+parent)
 			var output bytes.Buffer
 			cmd.Stderr = &output
 			started := time.Now()
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
-			keyFound := false
+			var upstreamPID int
 			for time.Since(started) < 8*time.Second {
-				keys, err := filepath.Glob(filepath.Join(parent, "nockguard-try-*", ".nockguard", "keys", "coder.ed25519"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if len(keys) != 0 {
-					keyFound = true
+				data, err := os.ReadFile(pidFile)
+				if err == nil {
+					upstreamPID, err = strconv.Atoi(strings.TrimSpace(string(data)))
+					if err != nil {
+						t.Fatal(err)
+					}
 					break
+				}
+				if !os.IsNotExist(err) {
+					t.Fatal(err)
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
-			if !keyFound {
+			if upstreamPID == 0 {
 				_ = cmd.Process.Kill()
 				_ = cmd.Wait()
-				t.Fatal("throwaway key was not created before stop")
+				t.Fatal("slow upstream did not start before stop")
 			}
-			if tc.interrupt {
-				if err := cmd.Process.Signal(os.Interrupt); err != nil {
+			if tc.signal != nil {
+				if err := cmd.Process.Signal(tc.signal); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -195,8 +236,23 @@ func TestTryStopsAndCleansUp(t *testing.T) {
 			if time.Since(started) >= 10*time.Second {
 				t.Fatal("stopped try took 10 seconds or more")
 			}
-			if !strings.Contains(output.String(), "Stopped.") {
-				t.Fatalf("missing stop message: %s", output.String())
+			wantStop := "Stopped."
+			if tc.signal == nil {
+				wantStop = "Stopped: the sample did not finish within 3 seconds."
+			}
+			if !strings.Contains(output.String(), wantStop) {
+				t.Fatalf("missing stop message %q: %s", wantStop, output.String())
+			}
+			goneDeadline := time.Now().Add(2 * time.Second)
+			for {
+				err := syscall.Kill(upstreamPID, 0)
+				if err == syscall.ESRCH {
+					break
+				}
+				if err != nil || time.Now().After(goneDeadline) {
+					t.Fatalf("slow upstream %d remains after stop: %v", upstreamPID, err)
+				}
+				time.Sleep(10 * time.Millisecond)
 			}
 			entries, err := os.ReadDir(parent)
 			if err != nil || len(entries) != 0 {

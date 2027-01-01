@@ -5,6 +5,7 @@ All notable changes to NockGuard are documented here.
 ## [Unreleased]
 
 - `nockguard try` runs an isolated, signed local proxy example with an allowed read, a denied write, and a verified trail; startup approval guidance now names the local approver and README.
+- `nockguard try` resolves relative temporary directories before starting children and reports timeout and cleanup failures with actionable messages.
 
 ## [0.12.3] - 2026-12-11
 

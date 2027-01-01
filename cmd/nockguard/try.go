@@ -51,13 +51,37 @@ func runTryWith(exe string, timeout time.Duration) int {
 		fmt.Println("Next: Set up your MCP client using the README's Connect your MCP client section.")
 		return 0
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		fmt.Fprintln(os.Stderr, "Stopped.")
-		return 1
+	var cleanup *tryCleanupError
+	if errors.As(err, &cleanup) {
+		err = cleanup.cause
 	}
-	fmt.Fprintf(os.Stderr, "Try failed: %v\n", err)
+	switch {
+	case errors.Is(err, context.Canceled):
+		fmt.Fprintln(os.Stderr, "Stopped.")
+	case errors.Is(err, context.DeadlineExceeded):
+		fmt.Fprintf(os.Stderr, "Stopped: the sample did not finish within %g seconds.\n", timeout.Seconds())
+	case err != nil:
+		fmt.Fprintf(os.Stderr, "Try failed: %v\n", err)
+	default:
+		fmt.Fprintln(os.Stderr, "Try failed: the sample folder could not be removed.")
+	}
+	if cleanup != nil {
+		fmt.Fprintln(os.Stderr, cleanup)
+	}
 	return 1
 }
+
+type tryCleanupError struct {
+	path    string
+	cause   error
+	cleanup error
+}
+
+func (e *tryCleanupError) Error() string {
+	return fmt.Sprintf("The sample folder %s could not be removed: %v. It holds a throwaway signing key, delete it by hand.", e.path, e.cleanup)
+}
+
+func (e *tryCleanupError) Unwrap() error { return e.cause }
 
 // tryDemo keeps all paths inside a private, throwaway home. Child processes get
 // an explicit environment so a user's Guard or NockCC configuration cannot
@@ -71,9 +95,18 @@ func tryDemo(exe string, timeout time.Duration) (read, denied, proof string, err
 	if err != nil {
 		return "", "", "", fmt.Errorf("creating the temporary folder: %w", err)
 	}
+	absoluteHome, absErr := filepath.Abs(home)
+	if absErr != nil {
+		cause := fmt.Errorf("resolving the temporary folder: %w", absErr)
+		if cleanErr := os.RemoveAll(home); cleanErr != nil {
+			return "", "", "", &tryCleanupError{home, cause, cleanErr}
+		}
+		return "", "", "", cause
+	}
+	home = absoluteHome
 	defer func() {
 		if cleanErr := os.RemoveAll(home); cleanErr != nil {
-			err = errors.Join(err, fmt.Errorf("removing the temporary folder: %w", cleanErr))
+			err = &tryCleanupError{home, err, cleanErr}
 		}
 	}()
 	policyPath := filepath.Join(home, ".nockguard", "policy.yaml")
@@ -174,6 +207,7 @@ func tryDemo(exe string, timeout time.Duration) (read, denied, proof string, err
 
 func tryCommand(ctx context.Context, exe string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, exe, args...)
+	// The proxy's stopOnSignal also kills its upstream process group.
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 3 * time.Second
 	return cmd
