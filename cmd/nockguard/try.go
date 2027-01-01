@@ -10,8 +10,10 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/nocktechnologies/nockguard/internal/policy"
@@ -33,16 +35,25 @@ type tryReply struct {
 
 func runTry() int {
 	exe, err := os.Executable()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Try failed: %v\n", err)
+		return 1
+	}
+	return runTryWith(exe, tryTimeout)
+}
+
+func runTryWith(exe string, timeout time.Duration) int {
+	read, denied, proof, err := tryDemo(exe, timeout)
 	if err == nil {
-		var read, denied, proof string
-		read, denied, proof, err = tryDemo(exe)
-		if err == nil {
-			fmt.Printf("read_file: allowed — %s\n", read)
-			fmt.Printf("write_file: denied — %s\n", denied)
-			fmt.Println(proof)
-			fmt.Println("Next: Set up your MCP client using the README's Connect your MCP client section.")
-			return 0
-		}
+		fmt.Printf("read_file: allowed — %s\n", read)
+		fmt.Printf("write_file: denied — %s\n", denied)
+		fmt.Println(proof)
+		fmt.Println("Next: Set up your MCP client using the README's Connect your MCP client section.")
+		return 0
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		fmt.Fprintln(os.Stderr, "Stopped.")
+		return 1
 	}
 	fmt.Fprintf(os.Stderr, "Try failed: %v\n", err)
 	return 1
@@ -51,7 +62,11 @@ func runTry() int {
 // tryDemo keeps all paths inside a private, throwaway home. Child processes get
 // an explicit environment so a user's Guard or NockCC configuration cannot
 // choose an approver, key, policy, forwarding endpoint, or audit location.
-func tryDemo(exe string) (read, denied, proof string, err error) {
+func tryDemo(exe string, timeout time.Duration) (read, denied, proof string, err error) {
+	signalCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(signalCtx, timeout)
+	defer cancel()
 	home, err := os.MkdirTemp("", "nockguard-try-")
 	if err != nil {
 		return "", "", "", fmt.Errorf("creating the temporary folder: %w", err)
@@ -71,18 +86,31 @@ func tryDemo(exe string) (read, denied, proof string, err error) {
 		return "", "", "", fmt.Errorf("creating the sample file: %w", err)
 	}
 	env := tryEnvironment(home)
-	ctx, cancel := context.WithTimeout(context.Background(), tryTimeout)
-	defer cancel()
-	keygen := exec.CommandContext(ctx, exe, "keygen", "--agent", "coder")
+	keygen := tryCommand(ctx, exe, "keygen", "--agent", "coder")
 	keygen.Env = env
 	if output, keyErr := keygen.CombinedOutput(); keyErr != nil {
+		if ctx.Err() != nil {
+			return "", "", "", ctx.Err()
+		}
 		return "", "", "", fmt.Errorf("creating the throwaway signing key: %v (%s)", keyErr, strings.TrimSpace(string(output)))
 	}
+	if ctx.Err() != nil {
+		return "", "", "", ctx.Err()
+	}
 
-	// --upstream is one command-line string. Quoting each path lets the same
-	// parser used by ordinary proxy calls preserve spaces in both paths.
-	upstream := quoteTryArg(exe) + " try-stub --root " + quoteTryArg(home)
-	cmd := exec.CommandContext(ctx, exe, "proxy", "--upstream", upstream, "--agent", "coder", "--policy", policyPath)
+	if err := os.Symlink(exe, filepath.Join(home, "nockguard")); err != nil {
+		return "", "", "", fmt.Errorf("linking the sample server: %w", err)
+	}
+	readCall, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "read_file", "arguments": map[string]string{"path": "hello.txt"}}})
+	if err != nil {
+		return "", "", "", err
+	}
+	writeCall, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": map[string]any{"name": "write_file", "arguments": map[string]string{"path": "denied.txt", "content": "should not appear"}}})
+	if err != nil {
+		return "", "", "", err
+	}
+	cmd := tryCommand(ctx, exe, "proxy", "--upstream", "./nockguard try-stub", "--agent", "coder", "--policy", policyPath)
+	cmd.Dir = home
 	cmd.Env = env
 	var proxyErrors bytes.Buffer
 	cmd.Stderr = &proxyErrors
@@ -95,19 +123,23 @@ func tryDemo(exe string) (read, denied, proof string, err error) {
 		return "", "", "", fmt.Errorf("reading the proxy: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
+		if ctx.Err() != nil {
+			return "", "", "", ctx.Err()
+		}
 		return "", "", "", fmt.Errorf("starting the proxy: %w", err)
 	}
 	replies := bufio.NewReader(stdout)
-	readCall := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"path":%q}}}`+"\n", readPath)
-	writeCall := fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"write_file","arguments":{"path":%q,"content":"should not appear"}}}`+"\n", writePath)
-	readReply, readErr := callTryProxy(stdin, replies, readCall, "1")
+	readReply, readErr := callTryProxy(stdin, replies, string(readCall)+"\n", "1")
 	var writeReply tryReply
 	var writeErr error
 	if readErr == nil {
-		writeReply, writeErr = callTryProxy(stdin, replies, writeCall, "2")
+		writeReply, writeErr = callTryProxy(stdin, replies, string(writeCall)+"\n", "2")
 	}
 	_ = stdin.Close()
 	waitErr := cmd.Wait()
+	if ctx.Err() != nil {
+		return "", "", "", ctx.Err()
+	}
 	if readErr != nil || writeErr != nil || waitErr != nil {
 		return "", "", "", fmt.Errorf("proxy exchange failed: read=%v write=%v exit=%v; %s", readErr, writeErr, waitErr, strings.TrimSpace(proxyErrors.String()))
 	}
@@ -120,18 +152,31 @@ func tryDemo(exe string) (read, denied, proof string, err error) {
 	if _, statErr := os.Stat(writePath); !errors.Is(statErr, os.ErrNotExist) {
 		return "", "", "", fmt.Errorf("the denied file was written or could not be checked: %v", statErr)
 	}
-	verify := exec.CommandContext(ctx, exe, "verify", "--agent", "coder")
+	verify := tryCommand(ctx, exe, "verify", "--agent", "coder")
 	verify.Env = env
 	output, verifyErr := verify.CombinedOutput()
 	if verifyErr != nil {
+		if ctx.Err() != nil {
+			return "", "", "", ctx.Err()
+		}
 		return "", "", "", fmt.Errorf("the signed trail did not verify: %v (%s)", verifyErr, strings.TrimSpace(string(output)))
 	}
 	for _, line := range strings.Split(string(output), "\n") {
 		if line == "VERDICT: PROTECTED" {
+			if ctx.Err() != nil {
+				return "", "", "", ctx.Err()
+			}
 			return strings.TrimSpace(readReply.Result.Content[0].Text), writeReply.Error.Message, line, nil
 		}
 	}
 	return "", "", "", fmt.Errorf("the signed trail did not report PROTECTED: %s", strings.TrimSpace(string(output)))
+}
+
+func tryCommand(ctx context.Context, exe string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 3 * time.Second
+	return cmd
 }
 
 func tryEnvironment(home string) []string {
@@ -144,10 +189,6 @@ func tryEnvironment(home string) []string {
 		env = append(env, item)
 	}
 	return append(env, "HOME="+home)
-}
-
-func quoteTryArg(value string) string {
-	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(value) + `"`
 }
 
 func callTryProxy(stdin io.Writer, stdout *bufio.Reader, request, id string) (tryReply, error) {
@@ -169,18 +210,24 @@ func callTryProxy(stdin io.Writer, stdout *bufio.Reader, request, id string) (tr
 }
 
 func runTryStub(args []string) int {
-	if len(args) != 2 || args[0] != "--root" {
-		fmt.Fprintln(os.Stderr, "usage: nockguard try-stub --root <folder>")
+	if len(args) != 0 {
+		fmt.Fprintln(os.Stderr, "usage: nockguard try-stub")
 		return 1
 	}
-	if err := serveTryStub(args[1], os.Stdin, os.Stdout); err != nil {
+	root, err := os.OpenRoot(".")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "try-stub failed: %v\n", err)
+		return 1
+	}
+	defer root.Close()
+	if err := serveTryStub(root, os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintf(os.Stderr, "try-stub failed: %v\n", err)
 		return 1
 	}
 	return 0
 }
 
-func serveTryStub(root string, input io.Reader, output io.Writer) error {
+func serveTryStub(root *os.Root, input io.Reader, output io.Writer) error {
 	scanner := bufio.NewScanner(input)
 	for scanner.Scan() {
 		var request struct {
@@ -201,20 +248,16 @@ func serveTryStub(root string, input io.Reader, output io.Writer) error {
 			return fmt.Errorf("expected a tools/call request")
 		}
 		path := request.Params.Arguments.Path
-		rel, err := filepath.Rel(root, path)
-		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return fmt.Errorf("file is outside the sample folder")
-		}
 		var answer string
 		switch request.Params.Name {
 		case "read_file":
-			data, err := os.ReadFile(path)
+			data, err := root.ReadFile(path)
 			if err != nil {
 				return err
 			}
 			answer = string(data)
 		case "write_file":
-			if err := os.WriteFile(path, []byte(request.Params.Arguments.Content), 0o600); err != nil {
+			if err := root.WriteFile(path, []byte(request.Params.Arguments.Content), 0o600); err != nil {
 				return err
 			}
 			answer = "file written"

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nocktechnologies/nockguard/internal/approval"
 )
@@ -82,14 +83,18 @@ func TestTryCommandIsolatedAndCleansUp(t *testing.T) {
 }
 
 func TestTryStubCanWriteWithoutProxy(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, "direct.txt")
-	request := `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"write_file","arguments":{"path":"` + path + `","content":"direct write"}}}` + "\n"
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	request := `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"write_file","arguments":{"path":"direct.txt","content":"direct write"}}}` + "\n"
 	var output bytes.Buffer
 	if err := serveTryStub(root, strings.NewReader(request), &output); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := os.ReadFile(path); err != nil || string(got) != "direct write" {
+	if got, err := os.ReadFile(filepath.Join(dir, "direct.txt")); err != nil || string(got) != "direct write" {
 		t.Fatalf("stub did not write directly: %q, %v", got, err)
 	}
 	if !strings.Contains(output.String(), "file written") {
@@ -97,10 +102,35 @@ func TestTryStubCanWriteWithoutProxy(t *testing.T) {
 	}
 }
 
+func TestTryStubRefusesLinkOutsideFolder(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outside, []byte("unchanged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "escape.txt")); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	for _, name := range []string{"read_file", "write_file"} {
+		request := `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"` + name + `","arguments":{"path":"escape.txt","content":"changed"}}}` + "\n"
+		if err := serveTryStub(root, strings.NewReader(request), &bytes.Buffer{}); err == nil {
+			t.Fatalf("%s followed link outside sample folder", name)
+		}
+	}
+	if got, err := os.ReadFile(outside); err != nil || string(got) != "unchanged" {
+		t.Fatalf("outside file changed: %q, %v", got, err)
+	}
+}
+
 func TestTryFailureCleansUp(t *testing.T) {
 	parent := t.TempDir()
 	t.Setenv("TMPDIR", parent)
-	_, _, _, err := tryDemo(filepath.Join(parent, "missing-binary"))
+	_, _, _, err := tryDemo(filepath.Join(parent, "missing-binary"), tryTimeout)
 	if err == nil || !strings.Contains(err.Error(), "creating the throwaway signing key") {
 		t.Fatalf("expected a post-creation failure, got %v", err)
 	}
@@ -108,6 +138,83 @@ func TestTryFailureCleansUp(t *testing.T) {
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("failed try left temporary folder: %v, %v", entries, err)
 	}
+}
+
+func TestTryStopsAndCleansUp(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "nockguard")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, output)
+	}
+	wrapper := filepath.Join(t.TempDir(), "slow-stub")
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nif [ \"$1\" = try-stub ]; then exec sleep 60; fi\nexec \"$TRY_REAL_BIN\" \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name      string
+		interrupt bool
+	}{
+		{"interrupt", true},
+		{"deadline", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := t.TempDir()
+			cmd := exec.Command(os.Args[0], "-test.run=^TestTryProcessHelper$")
+			cmd.Env = append(os.Environ(), "NOCKGUARD_HELP_TEST_ARGS=1", "TRY_TEST_HELPER=1", "TRY_TEST_EXEC="+wrapper, "TRY_REAL_BIN="+bin, "TRY_TEST_TIMEOUT=3s", "TMPDIR="+parent)
+			var output bytes.Buffer
+			cmd.Stderr = &output
+			started := time.Now()
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			keyFound := false
+			for time.Since(started) < 8*time.Second {
+				keys, err := filepath.Glob(filepath.Join(parent, "nockguard-try-*", ".nockguard", "keys", "coder.ed25519"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(keys) != 0 {
+					keyFound = true
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if !keyFound {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				t.Fatal("throwaway key was not created before stop")
+			}
+			if tc.interrupt {
+				if err := cmd.Process.Signal(os.Interrupt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := cmd.Wait(); err == nil {
+				t.Fatal("stopped try exited successfully")
+			}
+			if time.Since(started) >= 10*time.Second {
+				t.Fatal("stopped try took 10 seconds or more")
+			}
+			if !strings.Contains(output.String(), "Stopped.") {
+				t.Fatalf("missing stop message: %s", output.String())
+			}
+			entries, err := os.ReadDir(parent)
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("stopped try left temporary folder: %v, %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestTryProcessHelper(t *testing.T) {
+	if os.Getenv("TRY_TEST_HELPER") != "1" {
+		return
+	}
+	timeout, err := time.ParseDuration(os.Getenv("TRY_TEST_TIMEOUT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Exit(runTryWith(os.Getenv("TRY_TEST_EXEC"), timeout))
 }
 
 func TestTryEnvironmentDropsGuardAndNockCCVariables(t *testing.T) {
@@ -124,15 +231,10 @@ func TestTryEnvironmentDropsGuardAndNockCCVariables(t *testing.T) {
 	}
 }
 
-func TestParseCommandQuotesPathsWithSpaces(t *testing.T) {
-	got, err := parseCommand(`"/a path/nockguard" try-stub --root '/temp path'`)
-	if err != nil || strings.Join(got, "|") != "/a path/nockguard|try-stub|--root|/temp path" {
-		t.Fatalf("parse = %q, %v", got, err)
-	}
-	for _, input := range []string{`"unterminated`, `trailing\`, "  "} {
-		if _, err := parseCommand(input); err == nil {
-			t.Fatalf("accepted malformed command %q", input)
-		}
+func TestParseCommandPreservesBackslash(t *testing.T) {
+	got := parseCommand(`server --pattern \d+`)
+	if strings.Join(got, "|") != `server|--pattern|\d+` {
+		t.Fatalf("parse = %q", got)
 	}
 }
 

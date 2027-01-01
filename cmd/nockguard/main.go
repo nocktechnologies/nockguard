@@ -14,7 +14,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unicode"
 
 	"github.com/nocktechnologies/nockguard/internal/approval"
 	"github.com/nocktechnologies/nockguard/internal/audit"
@@ -69,7 +68,7 @@ func buildApprover(logger *log.Logger) approval.Approver {
 		logger.Printf("Approval gate ON — Telegram (dedicated bot), %s timeout, fail-safe deny", timeout)
 		return a
 	}
-	logger.Print("Calls that need approval are refused until you set an approver. Set NOCKGUARD_APPROVER=local or see the approval section in the README.")
+	logger.Print("Calls that need approval are refused until you set an approver. Set NOCKGUARD_APPROVER=local and decide with \"nockguard approvals\", or see \"Local approver\" in the README.")
 	return nil
 }
 
@@ -332,11 +331,7 @@ func runCLI(args []string) int {
 	defer forwarder.Stop()
 
 	logger := log.New(os.Stderr, "[nockguard] ", log.LstdFlags)
-	upstream, err := parseCommand(upstreamCmd)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: invalid --upstream command: %v\n", err)
-		return 1
-	}
+	upstream := parseCommand(upstreamCmd)
 
 	approver := buildApprover(logger)
 	defer closeApprover(approver)
@@ -713,49 +708,8 @@ func runMCPListen(args []string) int {
 	return 0
 }
 
-func parseCommand(cmd string) ([]string, error) {
-	var args []string
-	var word strings.Builder
-	var quote rune
-	escaped, started := false, false
-	for _, r := range cmd {
-		switch {
-		case escaped:
-			word.WriteRune(r)
-			escaped = false
-		case r == '\\' && quote != '\'':
-			escaped = true
-			started = true
-		case quote != 0:
-			if r == quote {
-				quote = 0
-			} else {
-				word.WriteRune(r)
-			}
-		case r == '\'' || r == '"':
-			quote = r
-			started = true
-		case unicode.IsSpace(r):
-			if started {
-				args = append(args, word.String())
-				word.Reset()
-				started = false
-			}
-		default:
-			word.WriteRune(r)
-			started = true
-		}
-	}
-	if escaped || quote != 0 {
-		return nil, fmt.Errorf("unclosed quote or escape")
-	}
-	if started {
-		args = append(args, word.String())
-	}
-	if len(args) == 0 || args[0] == "" {
-		return nil, fmt.Errorf("empty command")
-	}
-	return args, nil
+func parseCommand(cmd string) []string {
+	return strings.Fields(cmd)
 }
 
 // runAudit handles `nockguard audit verify`. Supports two modes:
