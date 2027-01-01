@@ -4,6 +4,8 @@ All notable changes to NockGuard are documented here.
 
 ## [Unreleased]
 
+- `nockguard try` runs an isolated, signed local proxy example with an allowed read, a denied write, and a verified trail; it resolves relative temporary directories before starting children and reports timeout and cleanup failures, while startup approval guidance names the local approver and README.
+
 ## [0.12.3] - 2026-12-11
 
 v0.12.3 adds a worked Cursor example for the GitHub MCP server and a Live

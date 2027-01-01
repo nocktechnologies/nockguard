@@ -5,7 +5,7 @@ Go tests live beside each package as `*_test.go` unless noted otherwise.
 | Path | Contents and tests |
 | --- | --- |
 | `.github/workflows/` | CI, secret scan, review and release workflows; checked in Actions. |
-| `cmd/nockguard/` | CLI commands and gateway wiring; CLI, selftest and gateway tests here. |
+| `cmd/nockguard/` | CLI commands and gateway wiring; CLI, selftest, try-command and gateway tests here. |
 | `cmd/nockguard-wall/` | Embedded dashboard, NockLock stream and session badges; Wall tests and fixtures here. |
 | `cmd/nockguard-pool/` | Pool CLI scaffold; router tests live in `internal/pool/`. |
 | `docs/` | Customer, feature, design, contract and operator documentation; reviewed against source and CI. |

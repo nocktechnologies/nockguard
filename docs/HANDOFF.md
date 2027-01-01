@@ -5,6 +5,8 @@ and what is still open, and remove anything no longer true. Keep it short.
 
 ## What changed
 
+- 2027-01-01: `nockguard try` uses a private temporary home, the starter policy, throwaway `coder` key, real stdio proxy, bundled filesystem stub and verifier to show one allowed read, one denied write and `PROTECTED`. It makes the temporary parent absolute before creating the folder, so one path identifies it throughout the run. Interrupt and timeout stop the proxy and its upstream group; cleanup reports a folder that remains, including its path. The stub uses `os.Root` to contain file access. The no-approver start message points to local approval setup. The stop test publishes the stub PID atomically and bounds its helper to 20 seconds.
+
 - 2026-12-11: `go.mod` now requires Go 1.27.5 for GO-2026-7052, GO-2026-7051,
   GO-2026-7049 and GO-2026-7038 in the standard library. CI and release
   builds derive their Go version from `go.mod`; `govulncheck ./...` is clean.

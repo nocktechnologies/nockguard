@@ -19,6 +19,25 @@ MCP server (filesystem, GitHub, your own)
 First [install NockGuard](#install), then run:
 
 ```bash
+nockguard try
+```
+
+You will see:
+
+```text
+read_file: allowed — NockGuard read succeeded
+write_file: denied — nockguard: tool "write_file" denied by policy
+VERDICT: PROTECTED
+Next: Set up your MCP client using the README's Connect your MCP client section.
+```
+
+This runs a local sample through the real proxy and verifies its signed trail. It removes its private sample folder afterward and leaves your NockGuard setup alone.
+
+### Connect your MCP client
+
+To route your own filesystem MCP server through NockGuard, run:
+
+```bash
 QS=$(mktemp -d)                                  # private fixture directory (not a predictable /tmp path)
 cd "$QS"
 printf 'NockGuard read succeeded\n' > hello.txt
@@ -56,7 +75,7 @@ nockguard verify --agent coder        # reads ~/.nockguard/keys/coder.pub; exit 
 nockguard wall --agent coder          # open the Live Wall for coder's signed trail
 ```
 
-To exercise the blocked canary as well, run `python3 scripts/quickstart-acceptance.py` from a source checkout. This Linux CI test runs the commands above in an empty home with a local MCP stub using the filesystem server's tool names. It confirms both reads succeed, a direct `write_file` call is denied without creating a file, `verify` exits 0 with `PROTECTED`, and the signed trail records both allow and deny decisions. Denied tools are hidden from normal MCP tool discovery, so the test sends the canary call directly.
+To exercise the blocked canary as well, run `python3 scripts/quickstart-acceptance.py` from a source checkout. This Linux CI test runs the client setup commands above in an empty home with a local MCP stub using the filesystem server's tool names. It confirms both reads succeed, a direct `write_file` call is denied without creating a file, `verify` exits 0 with `PROTECTED`, and the signed trail records both allow and deny decisions. Denied tools are hidden from normal MCP tool discovery, so the test sends the canary call directly.
 
 The Live Wall over the trail that script writes (local stub upstream, `coder` agent): 8 records in view, 6 allowed (four `allow` and two `dispatch`), 1 rejected (the denied `write_file`) and 1 tool hidden (`write_file` in discovery). The header reads "Verification: verified" against `coder.pub`.
 
